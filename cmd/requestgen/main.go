@@ -30,8 +30,6 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/fatih/camelcase"
-	"github.com/fatih/structtag"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
 
@@ -241,40 +239,21 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 		var docCommentGroup = field.Doc
 		var optional = false
 		var name = field.Names[0].Name
-		var jsonKey = name
 
-		var isExported = field.Names[0].IsExported()
-		var setterName string
+		setterName, sliceAdderName, jsonKey := fieldNames(name)
 
-		// convert field name to the json key as the default json key
-		var ss = camelcase.Split(name)
-
-		if isExported {
-			ss[0] = strings.ToLower(ss[0])
-			setterName = "Set" + name
-			jsonKey = strings.Join(ss, "")
-		} else {
-			ss[0] = strings.Title(ss[0])
-			setterName = strings.Join(ss, "")
-			jsonKey = name
-		}
-
-		tag := field.Tag.Value
-		tag = strings.Trim(tag, "`")
-		tags, err := structtag.Parse(tag)
+		ft, err := parseFieldTags(field.Tag.Value)
 		if err != nil {
-			log.WithError(err).Errorf("struct tag parse error, tag: %s", tag)
+			log.WithError(err).Error("unable to parse struct tag")
+			continue
+		} else if ft == nil {
+			log.Errorf("unable to get tag param of field %s", name)
 			continue
 		}
 
-		paramTag, err := tags.Get("param")
-		if err != nil {
-			log.Errorf("unable to get tag param: %v", err)
-			continue
-		}
-
-		if len(paramTag.Name) > 0 {
-			jsonKey = paramTag.Name
+		tags := ft.Tags
+		if len(ft.Key) > 0 {
+			jsonKey = ft.Key
 		}
 
 		// The field.Type is an ast Type, we can't use that.
@@ -305,7 +284,7 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 		case *types.Slice:
 			isSlice = true
 			argElemType = a.Elem()
-			adderName = "Add" + strings.Join(ss, "")
+			adderName = sliceAdderName
 		case *types.Pointer:
 			isPointer = true
 		}
@@ -315,44 +294,21 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 		isInt := isTypeInt(argType)
 
 		isTime := argType.String() == "time.Time"
-		required := paramTag.HasOption("required")
-		isMillisecondsTime := paramTag.HasOption("milliseconds")
-		isSecondsTime := paramTag.HasOption("seconds")
-		isQuery := paramTag.HasOption("query")
-		isSlug := paramTag.HasOption("slug")
+		required := ft.Required
+		isMillisecondsTime := ft.Milliseconds
+		isSecondsTime := ft.Seconds
+		isQuery := ft.Query
+		isSlug := ft.Slug
+		defaultValuer := ft.DefaultValuer
+		timeFormat := ft.TimeFormat
 
-		if isTime {
-			g.importPackage("time")
-			if isMillisecondsTime || isSecondsTime {
-				g.importPackage("strconv")
-			}
-		}
-
-		if !isTime && (isMillisecondsTime || isSecondsTime) {
-			log.Errorf("milliseconds/seconds option is not valid for non time.Time type field")
+		if err := ft.validate(isTime); err != nil {
+			log.WithError(err).Errorf("invalid tag of field %s", name)
 			return
 		}
 
-		var defaultValuer string
-		defaultTag, _ := tags.Get("defaultValuer")
-		if defaultTag != nil {
-			defaultValuer = defaultTag.Value()
-			switch defaultValuer {
-			case "now()", "now":
-				g.importPackage("time")
-			case "uuid()", "uuid":
-				g.importPackage("github.com/google/uuid")
-			case "method()", "method":
-			default:
-				log.Errorf("invalid default valuer: %v", defaultValuer)
-				return
-			}
-		}
-
-		var timeFormat string
-		timeFormatTag, _ := tags.Get("timeFormat")
-		if timeFormatTag != nil {
-			timeFormat = parseTimeFormat(timeFormatTag.Value())
+		for _, pkg := range ft.imports(isTime) {
+			g.importPackage(pkg)
 		}
 
 		fieldName := field.Names[0].Name
@@ -1421,32 +1377,11 @@ func main() {
 		log.Fatal("Please choose between sharedRateLimiterTypeName or rateLimiterPerSecond")
 	}
 	if hasRateLimiter {
-		ok := rateLimiterRegex.MatchString(*rateLimiter)
-		if !ok {
-			log.Fatalf("%s is nuexpected format of rateLimiter flag, MUST be L+N/M", *rateLimiter)
-		}
-
 		var err error
-		rateLimiterSlice := rateLimiterRegex.FindStringSubmatch(*rateLimiter)
-		if len(rateLimiterSlice) != 4 {
-			log.Fatalf("%s is an unexpected format of rateLimiter flag, MUST be L+N/M", *rateLimiter)
-		}
-
-		g.rateLimiter.Burst, err = strconv.ParseInt(rateLimiterSlice[1], 10, 64)
+		g.rateLimiter.Rate, g.rateLimiter.Burst, err = parseRateLimiter(*rateLimiter)
 		if err != nil {
-			log.Fatalf("failed to parse burst %s to int: %s", rateLimiterSlice[1], err)
+			log.Fatal(err)
 		}
-
-		n, err := strconv.ParseInt(rateLimiterSlice[2], 10, 64)
-		if err != nil {
-			log.Fatalf("failed to parse time interval %s to duration: %s", rateLimiterSlice[2], err)
-		}
-		d, err := time.ParseDuration(rateLimiterSlice[3])
-		if err != nil {
-			log.Fatalf("failed to parse events count %s to int: %s", rateLimiterSlice[3], err)
-		}
-
-		g.rateLimiter.Rate = rate.Every(d / time.Duration(n))
 	}
 
 	pkgs, err := loadPackages(args, tags)
@@ -1526,10 +1461,7 @@ func main() {
 		// Write to file.
 		outputName := *output
 		if outputName == "" {
-			ss := camelcase.Split(typeNames[0])
-			fn := strings.Join(ss, "_")
-			baseName := fmt.Sprintf("%s%s", fn, outputSuffix)
-			outputName = filepath.Join(dir, strings.ToLower(baseName))
+			outputName = outputFileName(dir, typeNames[0])
 		}
 		err = ioutil.WriteFile(outputName, src, 0644)
 	}
