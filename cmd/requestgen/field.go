@@ -112,6 +112,7 @@ func parseValidValuesTag(tags *structtag.Tags, fieldName string, argKind types.B
 
 			slice = append(slice, i)
 		}
+		validValues = slice
 
 	case types.String:
 		validValues = validValueList
