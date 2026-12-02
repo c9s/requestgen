@@ -22,6 +22,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"io"
 	"io/ioutil"
 	"os"
 	"path/filepath"
@@ -61,8 +62,6 @@ type Package struct {
 type Generator struct {
 	cfg *Config
 
-	buf bytes.Buffer // Accumulated output.
-
 	// structTypeReceiverNames is used for collecting the receiver name of the given struct types
 	structTypeReceiverNames map[string]string
 
@@ -70,33 +69,16 @@ type Generator struct {
 	pkg            *Package // Package we are scanning.
 	currentPackage *packages.Package
 
-	// importedPackages is the list of imported packages
-	// which are parsed and compiled by the Go package loader
-	importedPackages []*packages.Package
-
 	// usedImports is the list of imported packages that are used in the generated code
-	// it maps pkg name -> package
+	// it maps pkg name -> package. It is shared by all generated types and
+	// written once, after every type has been rendered.
 	usedImports map[string]*types.Package
 
+	// importPackages are imports required by the command line, such as the
+	// packages of the response types.
 	importPackages map[string]struct{}
 
 	responseType, responseDataType types.Type
-
-	// apiClientField if the request defined the client field with APIClient,
-	// it means we can generate the Do() method
-	apiClientField         *string
-	authenticatedApiClient bool
-	structType             types.Type
-	receiverName           string
-
-	// the collected fields
-	// fields is for post body
-	fields []Field
-
-	// queryFields means query string
-	queryFields []Field
-
-	slugs []Field
 
 	simpleTypes          map[string]string
 	simpleTypeValueNames map[string][]Literal
@@ -129,14 +111,6 @@ func (g *Generator) addPackage(pkg *packages.Package) {
 			pkg:  g.pkg,
 		}
 	}
-}
-
-func (g *Generator) newline() {
-	fmt.Fprint(&g.buf, "\n")
-}
-
-func (g *Generator) printf(format string, args ...interface{}) {
-	fmt.Fprintf(&g.buf, format, args...)
 }
 
 func (g *Generator) registerReceiverNameOfType(decl *ast.FuncDecl) bool {
@@ -175,35 +149,31 @@ func (g *Generator) registerReceiverNameOfType(decl *ast.FuncDecl) bool {
 	return false
 }
 
-func (g *Generator) checkClientInterface(field *ast.Field) {
+func (g *Generator) checkClientInterface(field *ast.Field, spec *RequestSpec) {
 	typeValue, ok := g.pkg.pkg.TypesInfo.Types[field.Type]
 	if !ok {
 		return
 	}
 
-	// github.com/c9s/requestgen.APIClient
-	if typeValue.Type.String() == "github.com/c9s/requestgen.APIClient" {
-		log.Debugf("found APIClient field %v -> %+v", field.Names[0], typeValue.Type.String())
-		g.apiClientField = &field.Names[0].Name
-	} else if typeValue.Type.String() == "github.com/c9s/requestgen.AuthenticatedAPIClient" {
-		log.Debugf("found AuthenticatedAPIClient field %v -> %+v", field.Names[0], typeValue.Type.String())
-		g.apiClientField = &field.Names[0].Name
-		g.authenticatedApiClient = true
+	if isClient, authenticated := clientFieldKind(typeValue.Type); isClient {
+		log.Debugf("found API client field %v -> %+v", field.Names[0], typeValue.Type.String())
+		spec.ClientField = &field.Names[0].Name
+		spec.Authenticated = authenticated
 	}
 }
 
-func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, structType *ast.StructType) error {
+func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, structType *ast.StructType, spec *RequestSpec) error {
 	typeDef := g.pkg.pkg.TypesInfo.Defs[typeSpec.Name]
 	fullTypeName := typeDef.Type().String()
 
-	g.structType = typeDef.Type()
+	spec.StructType = typeDef.Type()
 
 	receiverName, ok := g.structTypeReceiverNames[fullTypeName]
 	if !ok {
 		// use default
 		receiverName = strings.ToLower(string(typeSpec.Name.String()[0]))
 	}
-	g.receiverName = receiverName
+	spec.ReceiverName = receiverName
 
 	enums := enumIndex{
 		names:   g.simpleTypeValueNames,
@@ -218,7 +188,7 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 			continue
 		}
 
-		g.checkClientInterface(field)
+		g.checkClientInterface(field, spec)
 
 		if field.Tag == nil {
 			continue
@@ -238,7 +208,7 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 			Type: typeValue.Type,
 			Tag:  field.Tag.Value,
 			Doc:  field.Doc,
-		}, g.receiverName, enums)
+		}, spec.ReceiverName, enums)
 		if err != nil {
 			return fmt.Errorf("%s: %w", typeSpec.Name.Name, err)
 		} else if f == nil {
@@ -248,26 +218,14 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 
 		f.File = file
 
-		for _, pkg := range imports {
-			g.importPackage(pkg)
-		}
-
 		log.Debugf("found field: %s type: %v", f.Name, f.Type)
-
-		// query parameters
-		if f.IsSlug {
-			g.slugs = append(g.slugs, *f)
-		} else if f.IsQuery {
-			g.queryFields = append(g.queryFields, *f)
-		} else {
-			g.fields = append(g.fields, *f)
-		}
+		spec.addField(*f, imports)
 	}
 
 	return nil
 }
 
-func (g *Generator) receiverNameWalker(typeName string, file *File) func(ast.Node) bool {
+func (g *Generator) receiverNameWalker(file *File) func(ast.Node) bool {
 	return func(node ast.Node) bool {
 		switch decl := node.(type) {
 		case *ast.FuncDecl:
@@ -280,7 +238,7 @@ func (g *Generator) receiverNameWalker(typeName string, file *File) func(ast.Nod
 }
 
 // stringTypesCollectorWalker collects the string types and values
-func (g *Generator) stringTypesCollectorWalker(typeName string, file *File) func(ast.Node) bool {
+func (g *Generator) stringTypesCollectorWalker(file *File) func(ast.Node) bool {
 	return func(node ast.Node) bool {
 		switch decl := node.(type) {
 		case *ast.TypeSpec:
@@ -348,7 +306,7 @@ func (g *Generator) stringTypesCollectorWalker(typeName string, file *File) func
 
 // requestStructWalker returns an ast node iterator function for iterating the ast nodes
 // to find the struct type and parse the fields
-func (g *Generator) requestStructWalker(typeName string, file *File, onError func(error)) func(ast.Node) bool {
+func (g *Generator) requestStructWalker(typeName string, file *File, reqSpec *RequestSpec, onError func(error)) func(ast.Node) bool {
 	return func(node ast.Node) bool {
 		switch decl := node.(type) {
 		case *ast.ImportSpec:
@@ -382,7 +340,7 @@ func (g *Generator) requestStructWalker(typeName string, file *File, onError fun
 					return false
 				}
 
-				if err := g.parseStructFields(file.file, typeSpec, structType); err != nil {
+				if err := g.parseStructFields(file.file, typeSpec, structType, reqSpec); err != nil {
 					onError(err)
 					return false
 				}
@@ -416,11 +374,31 @@ func profile(task string, f func()) {
 	p.stop()
 }
 
-func (g *Generator) generate(typeName string) error {
+// collectPackageInfo collects the receiver names and the enum constants of the
+// scanned package. It runs once, before any request type is generated.
+func (g *Generator) collectPackageInfo() {
+	profile("collectPackageInfo", func() {
+		for _, file := range g.pkg.files {
+			if file.file == nil {
+				continue
+			}
+
+			ast.Inspect(file.file, g.receiverNameWalker(file))
+			ast.Inspect(file.file, g.stringTypesCollectorWalker(file))
+		}
+	})
+}
+
+// generate renders the code of one request type. The imports it needs are
+// registered in g.usedImports; the caller writes the import block once for
+// all types.
+func (g *Generator) generate(typeName string) (*bytes.Buffer, error) {
 	p := newProfile(fmt.Sprintf("generate: %v", typeName))
 	defer p.stop()
 
 	// collect the fields and types
+	spec := &RequestSpec{TypeName: typeName}
+
 	var parseErr error
 	onError := func(err error) {
 		if parseErr == nil {
@@ -428,69 +406,35 @@ func (g *Generator) generate(typeName string) error {
 		}
 	}
 
-	profile("astTraverse", func() {
+	profile("requestStructWalker", func() {
 		for _, file := range g.pkg.files {
 			if file.file == nil {
 				continue
 			}
-
-			ast.Inspect(file.file, g.receiverNameWalker(typeName, file))
-			ast.Inspect(file.file, g.stringTypesCollectorWalker(typeName, file))
+			ast.Inspect(file.file, g.requestStructWalker(typeName, file, spec, onError))
 		}
-
-		profile("requestStructWalker", func() {
-			for _, file := range g.pkg.files {
-				if file.file == nil {
-					continue
-				}
-				ast.Inspect(file.file, g.requestStructWalker(typeName, file, onError))
-			}
-		})
 	})
 
 	if parseErr != nil {
-		return parseErr
-	} else if g.structType == nil {
-		return fmt.Errorf("type %s not found", typeName)
+		return nil, parseErr
+	} else if spec.StructType == nil {
+		return nil, fmt.Errorf("type %s not found", typeName)
 	}
 
-	// conf := types.Config{Importer: importer.Default()}
-	g.usedImports = map[string]*types.Package{}
-
-	g.importPackage("fmt")
-	g.importPackage("net/url")
-	g.importPackage("encoding/json")
-	g.importPackage("regexp")
-	g.importPackage("reflect")
-	g.importPackage("sync")
-
-	if g.apiClientField != nil && g.cfg.HasDoMethod() {
-		g.importPackage("net/url")
-		g.importPackage("context")
-
-		if g.cfg.ResponseDataField != "" && g.responseDataType != nil {
-			// json is used for unmarshalling the response data
-			g.importPackage("encoding/json")
-		}
-	}
-	if g.rateLimiter.Rate != 0 {
-		g.importPackage("golang.org/x/time/rate")
+	var extraImports []string
+	for pkg := range g.importPackages {
+		extraImports = append(extraImports, pkg)
 	}
 
-	var usedPkgNames []string
-	for n := range g.importPackages {
-		usedPkgNames = append(usedPkgNames, n)
-	}
+	usedPkgNames := planImports(spec, g.cfg, extraImports)
 
 	log.Debugf("used package names: %+v", usedPkgNames)
 
 	if len(usedPkgNames) > 0 {
 		importedPkgs, err := loadPackages(usedPkgNames, nil)
 		if err != nil {
-			return fmt.Errorf("unable to load imported packages: %w", err)
+			return nil, fmt.Errorf("unable to load imported packages: %w", err)
 		}
-
-		g.importedPackages = importedPkgs
 
 		for _, pkg := range importedPkgs {
 			g.usedImports[pkg.Name] = pkg.Types
@@ -540,19 +484,8 @@ func (g *Generator) generate(typeName string) error {
 	}
 
 	// scan imports in the first run and use the qualifier to register the imports
-	log.Debugf("registering imports from fields: %v", g.fields)
-	for _, field := range g.fields {
+	for _, field := range spec.AllFields() {
 		// reference the types that we will use in our template
-		types.TypeString(field.ArgType, qf)
-	}
-
-	log.Debugf("registering imports from slugs: %v", g.slugs)
-	for _, field := range g.slugs {
-		types.TypeString(field.ArgType, qf)
-	}
-
-	log.Debugf("registering imports from query fields: %v", g.queryFields)
-	for _, field := range g.queryFields {
 		types.TypeString(field.ArgType, qf)
 	}
 
@@ -560,40 +493,31 @@ func (g *Generator) generate(typeName string) error {
 	types.TypeString(g.responseDataType, qf)
 
 	var funcMap = templateFuncs(qf)
-	if len(g.usedImports) > 0 {
-		g.printf("import (")
-		g.newline()
-		for _, importedPkg := range g.usedImports {
-			g.printf("\t%q", importedPkg.Path())
-			g.newline()
-		}
-		g.printf(")")
-		g.newline()
+	var buf bytes.Buffer
+
+	if err := g.generateGlobalVariables(&buf, spec, funcMap); err != nil {
+		return nil, err
 	}
 
-	if err := g.generateGlobalVariables(funcMap); err != nil {
-		return err
+	if err := g.generateSetters(&buf, spec, funcMap, qf); err != nil {
+		return nil, err
 	}
 
-	if err := g.generateSetters(funcMap, qf); err != nil {
-		return err
+	if err := g.generateParameterMethods(&buf, spec, funcMap, qf); err != nil {
+		return nil, err
 	}
 
-	if err := g.generateParameterMethods(funcMap, qf); err != nil {
-		return err
-	}
-
-	log.Debugf("apiClientField: %v apiUrl: %v", g.apiClientField, g.cfg.ApiUrl)
-	if g.apiClientField != nil && g.cfg.HasDoMethod() {
-		if err := g.generateDoMethod(funcMap); err != nil {
-			return err
+	log.Debugf("apiClientField: %v apiUrl: %v", spec.ClientField, g.cfg.ApiUrl)
+	if spec.HasDoMethod(g.cfg) {
+		if err := g.generateDoMethod(&buf, spec, funcMap); err != nil {
+			return nil, err
 		}
 	}
 
-	return nil
+	return &buf, nil
 }
 
-func (g *Generator) generateGlobalVariables(funcMap template.FuncMap) error {
+func (g *Generator) generateGlobalVariables(w io.Writer, spec *RequestSpec, funcMap template.FuncMap) error {
 	type limiter struct {
 		StructType types.Type
 		Rate       rate.Limit
@@ -606,8 +530,8 @@ func (g *Generator) generateGlobalVariables(funcMap template.FuncMap) error {
 var {{ typeString .StructType }}Limiter = rate.NewLimiter({{ .Rate}}, {{ .Burst }} )
 {{- end }}`))
 
-	setterFuncTemplate.Execute(&g.buf, limiter{
-		StructType: g.structType,
+	setterFuncTemplate.Execute(w, limiter{
+		StructType: spec.StructType,
 		Rate:       g.rateLimiter.Rate,
 		Burst:      g.rateLimiter.Burst,
 	})
@@ -615,7 +539,7 @@ var {{ typeString .StructType }}Limiter = rate.NewLimiter({{ .Rate}}, {{ .Burst 
 	return nil
 }
 
-func (g *Generator) generateDoMethod(funcMap template.FuncMap) error {
+func (g *Generator) generateDoMethod(w io.Writer, spec *RequestSpec, funcMap template.FuncMap) error {
 	var doFuncTemplate = template.Must(
 		template.New("do").Funcs(funcMap).Parse(`
 {{ $recv := .ReceiverName }}
@@ -756,7 +680,7 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}}) Do(ctx context.Cont
 {{- end }}
 }
 `))
-	err := doFuncTemplate.Execute(&g.buf, struct {
+	err := doFuncTemplate.Execute(w, struct {
 		StructType                     types.Type
 		ReceiverName                   string
 		ApiClientField                 *string
@@ -772,19 +696,19 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}}) Do(ctx context.Cont
 		Rate                           rate.Limit
 		SharedRateLimiterTypeName      string
 	}{
-		StructType:                g.structType,
-		ReceiverName:              g.receiverName,
-		ApiClientField:            g.apiClientField,
+		StructType:                spec.StructType,
+		ReceiverName:              spec.ReceiverName,
+		ApiClientField:            spec.ClientField,
 		ApiMethod:                 g.cfg.ApiMethod,
 		ApiUrl:                    g.cfg.ApiUrl,
 		DynamicPath:               g.cfg.DynamicPath,
-		ApiAuthenticated:          g.authenticatedApiClient,
+		ApiAuthenticated:          spec.Authenticated,
 		ResponseType:              g.responseType,
 		ResponseDataType:          g.responseDataType,
 		ResponseDataField:         g.cfg.ResponseDataField,
-		HasSlugs:                  len(g.slugs) > 0,
-		HasParameters:             len(g.fields) > 0,
-		HasQueryParameters:        len(g.queryFields) > 0,
+		HasSlugs:                  len(spec.Slugs) > 0,
+		HasParameters:             len(spec.Fields) > 0,
+		HasQueryParameters:        len(spec.QueryFields) > 0,
 		Rate:                      g.rateLimiter.Rate,
 		SharedRateLimiterTypeName: g.cfg.SharedRateLimiterTypeName,
 	})
@@ -792,7 +716,7 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}}) Do(ctx context.Cont
 	return err
 }
 
-func (g *Generator) generateParameterMethods(funcMap template.FuncMap, qf func(other *types.Package) string) error {
+func (g *Generator) generateParameterMethods(w io.Writer, spec *RequestSpec, funcMap template.FuncMap, qf func(other *types.Package) string) error {
 	var err error
 	var parameterFuncTemplate *template.Template
 	parameterFuncTemplate = template.Must(
@@ -1141,17 +1065,17 @@ func ({{- $recv }} * {{- typeString .StructType -}} ) GetSlugsMap() (map[string]
 
 `))
 
-	err = parameterFuncTemplate.Execute(&g.buf, struct {
+	err = parameterFuncTemplate.Execute(w, struct {
 		StructType                 types.Type
 		ReceiverName               string
 		QueryFields, Fields, Slugs []Field
 		Qualifier                  types.Qualifier
 	}{
-		StructType:   g.structType,
-		ReceiverName: g.receiverName,
-		Fields:       g.fields,
-		QueryFields:  g.queryFields,
-		Slugs:        g.slugs,
+		StructType:   spec.StructType,
+		ReceiverName: spec.ReceiverName,
+		Fields:       spec.Fields,
+		QueryFields:  spec.QueryFields,
+		Slugs:        spec.Slugs,
 		Qualifier:    qf,
 	})
 	if err != nil {
@@ -1161,7 +1085,7 @@ func ({{- $recv }} * {{- typeString .StructType -}} ) GetSlugsMap() (map[string]
 	return err
 }
 
-func (g *Generator) generateSetters(funcMap template.FuncMap, qf func(other *types.Package) string) error {
+func (g *Generator) generateSetters(w io.Writer, spec *RequestSpec, funcMap template.FuncMap, qf func(other *types.Package) string) error {
 	type accessorTemplateArgs struct {
 		StructType   types.Type
 		ReceiverName string
@@ -1189,36 +1113,12 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}} ) {{ .Field.AdderNam
 {{- end }}
 
 `))
-	for _, field := range g.queryFields {
-		err := setterFuncTemplate.Execute(&g.buf, accessorTemplateArgs{
+	for _, field := range spec.AllFields() {
+		err := setterFuncTemplate.Execute(w, accessorTemplateArgs{
 			Field:        field,
 			Qualifier:    qf,
-			StructType:   g.structType,
-			ReceiverName: g.receiverName,
-		})
-		if err != nil {
-			return err
-		}
-	}
-
-	for _, field := range g.fields {
-		err := setterFuncTemplate.Execute(&g.buf, accessorTemplateArgs{
-			Field:        field,
-			Qualifier:    qf,
-			StructType:   g.structType,
-			ReceiverName: g.receiverName,
-		})
-		if err != nil {
-			return err
-		}
-	}
-
-	for _, field := range g.slugs {
-		err := setterFuncTemplate.Execute(&g.buf, accessorTemplateArgs{
-			Field:        field,
-			Qualifier:    qf,
-			StructType:   g.structType,
-			ReceiverName: g.receiverName,
+			StructType:   spec.StructType,
+			ReceiverName: spec.ReceiverName,
 		})
 		if err != nil {
 			return err
@@ -1263,6 +1163,7 @@ func main() {
 		cfg:                     cfg,
 		structTypeReceiverNames: map[string]string{},
 		importPackages:          map[string]struct{}{},
+		usedImports:             map[string]*types.Package{},
 		simpleTypes:             make(map[string]string),
 		simpleTypeValueNames:    make(map[string][]Literal),
 		stringTypeValues:        make(map[string][]string),
@@ -1328,21 +1229,25 @@ func main() {
 		}
 	}
 
-	g.printf("// Code generated by \"requestgen %s\"; DO NOT EDIT.\n", strings.Join(cfg.CommandLine, " "))
-	g.newline()
-	g.newline()
-	g.printf("package %s", g.pkg.name)
-	g.newline()
-	g.newline()
+	g.collectPackageInfo()
 
+	var bodies []*bytes.Buffer
 	for _, typeName := range typeNames {
-		if err := g.generate(typeName); err != nil {
+		body, err := g.generate(typeName)
+		if err != nil {
 			log.Fatalf("requestgen: %v", err)
 		}
+		bodies = append(bodies, body)
+	}
+
+	var out bytes.Buffer
+	writeFileHeader(&out, cfg.CommandLine, g.pkg.name, importPaths(g.usedImports))
+	for _, body := range bodies {
+		out.Write(body.Bytes())
 	}
 
 	// Format the output.
-	src := formatBuffer(g.buf)
+	src := formatBuffer(out)
 
 	if cfg.Stdout {
 		_, err = fmt.Fprint(os.Stdout, string(src))
