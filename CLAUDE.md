@@ -12,6 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 go build ./...
 go test ./...                                   # all tests
 go test ./cmd/requestgen -run Test_rateLimiterRegex   # single test
+go test ./cmd/requestgen -run TestGolden -update      # rewrite golden files after an intended template change
 go test -count 3 -race ./...                    # what CI runs
 golangci-lint run                               # config in .golangci.yml (golangci-lint v2)
 
@@ -25,7 +26,7 @@ go run ./cmd/requestgen -type PlaceOrderRequest -method GET -url "/api/v1/bullet
 ./test.sh
 ```
 
-If you change the templates or the parsing in `cmd/requestgen`, regenerate the examples with `go generate ./example/...` and run `go test ./...`. The `example/api` packages are the generator's real integration tests. Their `*_test.go` files use `mock_transport.go` to exercise the generated `Do()` methods.
+If you change the templates or the parsing in `cmd/requestgen`, run `go test ./...`. `TestGolden` (`cmd/requestgen/golden_test.go`) generates code for every example in-process, running each case from the directory `go generate` would use, and compares the result with `cmd/requestgen/testdata/golden/*.go.golden`. If the change to the output is intended, rerun with `-update` and review the golden diff. Then regenerate the examples with `go generate ./example/...`. The `example/api` and `example/multitype` packages are integration tests for the generated code. Their `*_test.go` files use `mock_transport.go` to exercise the generated `Do()` methods.
 
 ## Architecture
 
