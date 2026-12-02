@@ -17,8 +17,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.25'
+          go-version: '1.27'
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:
-          version: 'v2.6'
+          version: 'v2.15.0'
+          # build golangci-lint with the runner's Go so it supports the go.mod version
+          install-mode: goinstall
