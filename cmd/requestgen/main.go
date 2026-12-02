@@ -23,7 +23,6 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -360,7 +359,7 @@ type Profile struct {
 }
 
 func (p *Profile) stop() {
-	du := time.Now().Sub(p.startTime)
+	du := time.Since(p.startTime)
 	log.Debugf("profile: %s: %s", p.task, du)
 }
 
@@ -718,8 +717,7 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}}) Do(ctx context.Cont
 
 func (g *Generator) generateParameterMethods(w io.Writer, spec *RequestSpec, funcMap template.FuncMap, qf func(other *types.Package) string) error {
 	var err error
-	var parameterFuncTemplate *template.Template
-	parameterFuncTemplate = template.Must(
+	parameterFuncTemplate := template.Must(
 		template.New("parameters").Funcs(funcMap).Parse(`
 {{ $recv := .ReceiverName }}
 
@@ -1157,7 +1155,7 @@ func main() {
 		if outputName == "" {
 			outputName = outputFileName(dir, cfg.TypeNames[0])
 		}
-		err = ioutil.WriteFile(outputName, src, 0644)
+		err = os.WriteFile(outputName, src, 0644) //nolint:gosec // generated source files should be world-readable
 	}
 
 	if err != nil {

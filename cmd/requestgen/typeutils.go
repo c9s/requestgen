@@ -162,8 +162,6 @@ func toGoTupleString(a interface{}) string {
 		panic(fmt.Errorf("unsupported type: %+v", v))
 
 	}
-
-	return "nil"
 }
 
 func typeParamsTuple(a types.Type) *types.Tuple {

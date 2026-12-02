@@ -10,7 +10,7 @@ import (
 
 // isDirectory reports whether the named file is a directory.
 func isDirectory(name string) bool {
-	info, err := os.Stat(name)
+	info, err := os.Stat(name) //nolint:gosec // path comes from the CLI user
 	if err != nil {
 		logrus.Fatal(err)
 	}

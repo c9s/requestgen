@@ -10,7 +10,6 @@ import (
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -129,7 +128,7 @@ func ParseTypeSelector(expr string) (*TypeSelector, error) {
 }
 
 func unparen(e ast.Expr) ast.Expr {
-	return astutil.Unparen(e)
+	return ast.Unparen(e)
 }
 
 func parseImportPath(e ast.Expr) string {
