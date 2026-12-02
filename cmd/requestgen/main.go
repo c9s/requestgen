@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -39,25 +40,6 @@ import (
 )
 
 var (
-	debug     = flag.Bool("debug", false, "debug mode")
-	buildTags = flag.String("tags", "", "comma-separated list of build tags to apply")
-
-	typeNamesStr   = flag.String("type", "", "comma-separated list of type names; must be set")
-	apiMethodStr   = flag.String("method", "GET", "api method: GET, POST, PUT, DELETE, default to GET")
-	apiUrlStr      = flag.String("url", "", "api url endpoint")
-	useDynamicPath = flag.Bool("dynamicPath", false, "enable dynamic API path")
-
-	parameterType       = flag.String("parameterType", "map", "the parameter type to build, valid: map or url, default: map")
-	responseTypeSel     = flag.String("responseType", "interface{}", "the response type for decoding the API response, this type should be defined in the same package. if not given, interface{} will be used")
-	responseDataTypeSel = flag.String("responseDataType", "", "the data type in the response. this is used to decode data with the response wrapper")
-	responseDataField   = flag.String("responseDataField", "", "the field name of the inner data of the response type")
-
-	rateLimiter               = flag.String("rateLimiter", "", "MUST be 'L+N/M', L is the burst, N is the events count, M is the time duration(s,ms). e.q. 3+2/1s")
-	sharedRateLimiterTypeName = flag.String("sharedRateLimiterTypeName", "", "the name of shared rate limiter")
-
-	outputStdout = flag.Bool("stdout", false, "output generated content to the stdout")
-	output       = flag.String("output", "", "output file name; default srcdir/<type>_string.go")
-
 	rateLimiterRegex = regexp.MustCompile(`^(\d+)\+(\d+)\/(\d+(?:ms|s))$`)
 )
 
@@ -77,6 +59,8 @@ type Package struct {
 }
 
 type Generator struct {
+	cfg *Config
+
 	buf bytes.Buffer // Accumulated output.
 
 	// structTypeReceiverNames is used for collecting the receiver name of the given struct types
@@ -562,11 +546,11 @@ func (g *Generator) generate(typeName string) {
 	g.importPackage("reflect")
 	g.importPackage("sync")
 
-	if g.apiClientField != nil && (*apiUrlStr != "" || *useDynamicPath) {
+	if g.apiClientField != nil && g.cfg.HasDoMethod() {
 		g.importPackage("net/url")
 		g.importPackage("context")
 
-		if *responseDataField != "" && g.responseDataType != nil {
+		if g.cfg.ResponseDataField != "" && g.responseDataType != nil {
 			// json is used for unmarshalling the response data
 			g.importPackage("encoding/json")
 		}
@@ -682,8 +666,8 @@ func (g *Generator) generate(typeName string) {
 		log.Fatal(err)
 	}
 
-	log.Debugf("apiClientField: %v apiUrl: %v", g.apiClientField, apiUrlStr)
-	if g.apiClientField != nil && (*apiUrlStr != "" || *useDynamicPath) {
+	log.Debugf("apiClientField: %v apiUrl: %v", g.apiClientField, g.cfg.ApiUrl)
+	if g.apiClientField != nil && g.cfg.HasDoMethod() {
 		if err := g.generateDoMethod(funcMap); err != nil {
 			log.Fatal(err)
 		}
@@ -872,18 +856,18 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}}) Do(ctx context.Cont
 		StructType:                g.structType,
 		ReceiverName:              g.receiverName,
 		ApiClientField:            g.apiClientField,
-		ApiMethod:                 *apiMethodStr,
-		ApiUrl:                    *apiUrlStr,
-		DynamicPath:               *useDynamicPath,
+		ApiMethod:                 g.cfg.ApiMethod,
+		ApiUrl:                    g.cfg.ApiUrl,
+		DynamicPath:               g.cfg.DynamicPath,
 		ApiAuthenticated:          g.authenticatedApiClient,
 		ResponseType:              g.responseType,
 		ResponseDataType:          g.responseDataType,
-		ResponseDataField:         *responseDataField,
+		ResponseDataField:         g.cfg.ResponseDataField,
 		HasSlugs:                  len(g.slugs) > 0,
 		HasParameters:             len(g.fields) > 0,
 		HasQueryParameters:        len(g.queryFields) > 0,
 		Rate:                      g.rateLimiter.Rate,
-		SharedRateLimiterTypeName: *sharedRateLimiterTypeName,
+		SharedRateLimiterTypeName: g.cfg.SharedRateLimiterTypeName,
 	})
 
 	return err
@@ -1326,34 +1310,27 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}} ) {{ .Field.AdderNam
 }
 
 func main() {
-	flag.Parse()
-	if len(*typeNamesStr) == 0 {
-		flag.Usage()
+	cfg, err := parseConfig(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		os.Exit(0)
+	} else if errors.Is(err, errUsage) {
 		os.Exit(2)
+	} else if err != nil {
+		log.Fatal(err)
 	}
 
-	if *debug {
+	if cfg.Debug {
 		log.SetLevel(log.DebugLevel)
 	}
 
 	log.Debugf("args: %q", os.Args)
 
-	typeNames := strings.Split(*typeNamesStr, ",")
-	var tags []string
-	if len(*buildTags) > 0 {
-		tags = strings.Split(*buildTags, ",")
-	}
+	typeNames := cfg.TypeNames
+	tags := cfg.BuildTags
+	args := cfg.Patterns
 
 	// We accept either one directory or a list of files. Which do we have?
-	args := flag.Args()
-	if len(args) == 0 {
-		// Default: process whole package in current directory.
-		args = []string{"."}
-	}
-
-	// Parse the package once.
 	var dir string
-
 	if len(args) == 1 && isDirectory(args[0]) {
 		dir = args[0]
 	} else {
@@ -1364,6 +1341,7 @@ func main() {
 	}
 
 	g := Generator{
+		cfg:                     cfg,
 		structTypeReceiverNames: map[string]string{},
 		importPackages:          map[string]struct{}{},
 		simpleTypes:             make(map[string]string),
@@ -1371,18 +1349,8 @@ func main() {
 		stringTypeValues:        make(map[string][]string),
 		intTypeValues:           make(map[string][]int64),
 	}
-
-	hasRateLimiter := rateLimiter != nil && *rateLimiter != ""
-	if sharedRateLimiterTypeName != nil && *sharedRateLimiterTypeName != "" && hasRateLimiter {
-		log.Fatal("Please choose between sharedRateLimiterTypeName or rateLimiterPerSecond")
-	}
-	if hasRateLimiter {
-		var err error
-		g.rateLimiter.Rate, g.rateLimiter.Burst, err = parseRateLimiter(*rateLimiter)
-		if err != nil {
-			log.Fatal(err)
-		}
-	}
+	g.rateLimiter.Rate = cfg.RateLimit
+	g.rateLimiter.Burst = cfg.RateBurst
 
 	pkgs, err := loadPackages(args, tags)
 	if err != nil {
@@ -1397,11 +1365,11 @@ func main() {
 	g.addPackage(pkgs[0])
 
 	// parse response type
-	if responseTypeSel != nil && *responseTypeSel != "" {
-		if *responseTypeSel == "interface{}" {
+	if cfg.ResponseTypeSel != "" {
+		if cfg.ResponseTypeSel == "interface{}" {
 			g.responseType = types.NewInterfaceType(nil, nil)
 		} else {
-			o, ts, err := parseTypeSelector(*responseTypeSel, pkgs)
+			o, ts, err := parseTypeSelector(cfg.ResponseTypeSel, pkgs)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -1420,11 +1388,11 @@ func main() {
 	}
 
 	// parse response data type
-	if responseDataTypeSel != nil && *responseDataTypeSel != "" {
-		if *responseDataTypeSel == "interface{}" {
+	if cfg.ResponseDataTypeSel != "" {
+		if cfg.ResponseDataTypeSel == "interface{}" {
 			g.responseDataType = types.NewInterfaceType(nil, nil)
 		} else {
-			o, ts, err := parseTypeSelector(*responseDataTypeSel, pkgs)
+			o, ts, err := parseTypeSelector(cfg.ResponseDataTypeSel, pkgs)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -1441,7 +1409,7 @@ func main() {
 		}
 	}
 
-	g.printf("// Code generated by \"requestgen %s\"; DO NOT EDIT.\n", strings.Join(os.Args[1:], " "))
+	g.printf("// Code generated by \"requestgen %s\"; DO NOT EDIT.\n", strings.Join(cfg.CommandLine, " "))
 	g.newline()
 	g.newline()
 	g.printf("package %s", g.pkg.name)
@@ -1455,11 +1423,11 @@ func main() {
 	// Format the output.
 	src := formatBuffer(g.buf)
 
-	if *outputStdout {
+	if cfg.Stdout {
 		_, err = fmt.Fprint(os.Stdout, string(src))
 	} else {
 		// Write to file.
-		outputName := *output
+		outputName := cfg.Output
 		if outputName == "" {
 			outputName = outputFileName(dir, typeNames[0])
 		}
@@ -1572,7 +1540,7 @@ func loadPackages(patterns []string, tags []string) ([]*packages.Package, error)
 		Tests: false,
 	}
 
-	if *debug {
+	if log.IsLevelEnabled(log.DebugLevel) {
 		cfg.Logf = log.Debugf
 	}
 	if len(tags) > 0 {
