@@ -192,11 +192,9 @@ func (g *Generator) checkClientInterface(field *ast.Field) {
 	}
 }
 
-func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, structType *ast.StructType) {
+func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, structType *ast.StructType) error {
 	typeDef := g.pkg.pkg.TypesInfo.Defs[typeSpec.Name]
 	fullTypeName := typeDef.Type().String()
-
-	// structTV := g.pkg.pkg.TypesInfo.Types[structType]
 
 	g.structType = typeDef.Type()
 
@@ -206,6 +204,12 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 		receiverName = strings.ToLower(string(typeSpec.Name.String()[0]))
 	}
 	g.receiverName = receiverName
+
+	enums := enumIndex{
+		names:   g.simpleTypeValueNames,
+		strings: g.stringTypeValues,
+		ints:    g.intTypeValues,
+	}
 
 	// iterate the field list (by syntax)
 	for _, field := range structType.Fields.List {
@@ -220,149 +224,47 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 			continue
 		}
 
-		var docCommentGroup = field.Doc
-		var optional = false
-		var name = field.Names[0].Name
-
-		setterName, sliceAdderName, jsonKey := fieldNames(name)
-
-		ft, err := parseFieldTags(field.Tag.Value)
-		if err != nil {
-			log.WithError(err).Error("unable to parse struct tag")
-			continue
-		} else if ft == nil {
-			log.Errorf("unable to get tag param of field %s", name)
-			continue
-		}
-
-		tags := ft.Tags
-		if len(ft.Key) > 0 {
-			jsonKey = ft.Key
-		}
+		name := field.Names[0].Name
 
 		// The field.Type is an ast Type, we can't use that.
 		// So we need to find the abstract type information from the types info
 		typeValue, ok := g.pkg.pkg.TypesInfo.Types[field.Type]
 		if !ok {
-			log.Errorf("typeValue not found")
+			return fmt.Errorf("%s.%s: type info not found", typeSpec.Name.Name, name)
+		}
+
+		f, imports, err := buildField(fieldSpec{
+			Name: name,
+			Type: typeValue.Type,
+			Tag:  field.Tag.Value,
+			Doc:  field.Doc,
+		}, g.receiverName, enums)
+		if err != nil {
+			return fmt.Errorf("%s: %w", typeSpec.Name.Name, err)
+		} else if f == nil {
+			log.Debugf("field %s has no param tag, skipping", name)
 			continue
 		}
 
-		var argType, argElemType types.Type
-		var argKind types.BasicKind
+		f.File = file
 
-		switch a := typeValue.Type.(type) {
-		case *types.Pointer:
-			optional = true
-			argType = a.Elem()
-			argElemType = argType
-		default:
-			argType = a
-			argElemType = argType
-		}
-
-		var adderName string
-		var isSlice bool
-		var isPointer bool
-		switch a := typeValue.Type.(type) {
-		case *types.Slice:
-			isSlice = true
-			argElemType = a.Elem()
-			adderName = sliceAdderName
-		case *types.Pointer:
-			isPointer = true
-		}
-
-		argKind = getBasicKind(argType)
-		isString := isTypeString(argType)
-		isInt := isTypeInt(argType)
-
-		isTime := argType.String() == "time.Time"
-		required := ft.Required
-		isMillisecondsTime := ft.Milliseconds
-		isSecondsTime := ft.Seconds
-		isQuery := ft.Query
-		isSlug := ft.Slug
-		defaultValuer := ft.DefaultValuer
-		timeFormat := ft.TimeFormat
-
-		if err := ft.validate(isTime); err != nil {
-			log.WithError(err).Errorf("invalid tag of field %s", name)
-			return
-		}
-
-		for _, pkg := range ft.imports(isTime) {
+		for _, pkg := range imports {
 			g.importPackage(pkg)
-		}
-
-		fieldName := field.Names[0].Name
-		debugUnderlying(fieldName, argType)
-
-		validValues, err := parseValidValuesTag(tags, fieldName, argKind)
-		if err != nil {
-			log.WithError(err).Errorf("unable to parse valid values tag")
-			return
-		} else if validValues == nil {
-			if values, ok := g.simpleTypeValueNames[argType.String()]; ok {
-				validValues = values
-			} else {
-				// use built-in validator for simple types
-				if isTypeString(argType) {
-					if values, ok := g.stringTypeValues[argType.String()]; ok {
-						validValues = values
-					}
-				} else if isTypeInt(argType) {
-					if values, ok := g.intTypeValues[argType.String()]; ok {
-						validValues = values
-					}
-				}
-			}
-		}
-
-		defaultValue, err := parseDefaultTag(tags, fieldName, argKind)
-		if err != nil {
-			log.WithError(err).Errorf("unable to parse default tag")
-			return
-		}
-
-		f := Field{
-			Name:               field.Names[0].Name,
-			ReceiverName:       g.receiverName,
-			Type:               typeValue.Type,
-			IsSlug:             isSlug,
-			DocComment:         docCommentGroup,
-			ArgType:            argType,
-			ArgElemType:        argElemType,
-			SetterName:         setterName,
-			AdderName:          adderName,
-			IsString:           isString,
-			IsInt:              isInt,
-			IsTime:             isTime,
-			IsPointer:          isPointer,
-			IsMillisecondsTime: isMillisecondsTime,
-			IsSecondsTime:      isSecondsTime,
-			TimeFormat:         timeFormat,
-			JsonKey:            jsonKey,
-			Optional:           optional,
-			Required:           required,
-			ValidValues:        validValues,
-			Default:            defaultValue,
-			DefaultValuer:      defaultValuer,
-			File:               file,
-			IsSlice:            isSlice,
 		}
 
 		log.Debugf("found field: %s type: %v", f.Name, f.Type)
 
 		// query parameters
-		if isSlug {
-			g.slugs = append(g.slugs, f)
-		} else if isQuery {
-			g.queryFields = append(g.queryFields, f)
+		if f.IsSlug {
+			g.slugs = append(g.slugs, *f)
+		} else if f.IsQuery {
+			g.queryFields = append(g.queryFields, *f)
 		} else {
-			g.fields = append(g.fields, f)
+			g.fields = append(g.fields, *f)
 		}
 	}
+
+	return nil
 }
 
 func (g *Generator) receiverNameWalker(typeName string, file *File) func(ast.Node) bool {
@@ -446,7 +348,7 @@ func (g *Generator) stringTypesCollectorWalker(typeName string, file *File) func
 
 // requestStructWalker returns an ast node iterator function for iterating the ast nodes
 // to find the struct type and parse the fields
-func (g *Generator) requestStructWalker(typeName string, file *File) func(ast.Node) bool {
+func (g *Generator) requestStructWalker(typeName string, file *File, onError func(error)) func(ast.Node) bool {
 	return func(node ast.Node) bool {
 		switch decl := node.(type) {
 		case *ast.ImportSpec:
@@ -474,13 +376,16 @@ func (g *Generator) requestStructWalker(typeName string, file *File) func(ast.No
 				// if the matched type is not a struct type, we should skip
 				structType, ok := typeSpec.Type.(*ast.StructType)
 				if !ok {
-					log.Errorf("type %s is not a StructType", typeName)
+					onError(fmt.Errorf("type %s is not a struct type", typeName))
 
 					// stop here
 					return false
 				}
 
-				g.parseStructFields(file.file, typeSpec, structType)
+				if err := g.parseStructFields(file.file, typeSpec, structType); err != nil {
+					onError(err)
+					return false
+				}
 			}
 
 		default:
@@ -511,11 +416,18 @@ func profile(task string, f func()) {
 	p.stop()
 }
 
-func (g *Generator) generate(typeName string) {
+func (g *Generator) generate(typeName string) error {
 	p := newProfile(fmt.Sprintf("generate: %v", typeName))
 	defer p.stop()
 
 	// collect the fields and types
+	var parseErr error
+	onError := func(err error) {
+		if parseErr == nil {
+			parseErr = err
+		}
+	}
+
 	profile("astTraverse", func() {
 		for _, file := range g.pkg.files {
 			if file.file == nil {
@@ -531,10 +443,16 @@ func (g *Generator) generate(typeName string) {
 				if file.file == nil {
 					continue
 				}
-				ast.Inspect(file.file, g.requestStructWalker(typeName, file))
+				ast.Inspect(file.file, g.requestStructWalker(typeName, file, onError))
 			}
 		})
 	})
+
+	if parseErr != nil {
+		return parseErr
+	} else if g.structType == nil {
+		return fmt.Errorf("type %s not found", typeName)
+	}
 
 	// conf := types.Config{Importer: importer.Default()}
 	g.usedImports = map[string]*types.Package{}
@@ -569,8 +487,7 @@ func (g *Generator) generate(typeName string) {
 	if len(usedPkgNames) > 0 {
 		importedPkgs, err := loadPackages(usedPkgNames, nil)
 		if err != nil {
-			log.WithError(err).Errorf("parse package error")
-			return
+			return fmt.Errorf("unable to load imported packages: %w", err)
 		}
 
 		g.importedPackages = importedPkgs
@@ -655,23 +572,25 @@ func (g *Generator) generate(typeName string) {
 	}
 
 	if err := g.generateGlobalVariables(funcMap); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	if err := g.generateSetters(funcMap, qf); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	if err := g.generateParameterMethods(funcMap, qf); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	log.Debugf("apiClientField: %v apiUrl: %v", g.apiClientField, g.cfg.ApiUrl)
 	if g.apiClientField != nil && g.cfg.HasDoMethod() {
 		if err := g.generateDoMethod(funcMap); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
+
+	return nil
 }
 
 func (g *Generator) generateGlobalVariables(funcMap template.FuncMap) error {
@@ -1417,7 +1336,9 @@ func main() {
 	g.newline()
 
 	for _, typeName := range typeNames {
-		g.generate(typeName)
+		if err := g.generate(typeName); err != nil {
+			log.Fatalf("requestgen: %v", err)
+		}
 	}
 
 	// Format the output.

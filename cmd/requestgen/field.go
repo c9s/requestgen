@@ -18,6 +18,9 @@ type Field struct {
 	// IsSlug is used in the url as a template placeholder (the field name will be the placeholder ID).
 	IsSlug bool
 
+	// IsQuery means the parameter is sent in the URL query string.
+	IsQuery bool
+
 	Type types.Type
 
 	// ArgType is the argument type of the setter
