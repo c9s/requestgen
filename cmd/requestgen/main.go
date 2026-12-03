@@ -23,7 +23,6 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -360,7 +359,7 @@ type Profile struct {
 }
 
 func (p *Profile) stop() {
-	du := time.Now().Sub(p.startTime)
+	du := time.Since(p.startTime)
 	log.Debugf("profile: %s: %s", p.task, du)
 }
 
@@ -718,8 +717,7 @@ func ({{- .ReceiverName }} * {{- typeString .StructType -}}) Do(ctx context.Cont
 
 func (g *Generator) generateParameterMethods(w io.Writer, spec *RequestSpec, funcMap template.FuncMap, qf func(other *types.Package) string) error {
 	var err error
-	var parameterFuncTemplate *template.Template
-	parameterFuncTemplate = template.Must(
+	parameterFuncTemplate := template.Must(
 		template.New("parameters").Funcs(funcMap).Parse(`
 {{ $recv := .ReceiverName }}
 
@@ -1144,17 +1142,39 @@ func main() {
 
 	log.Debugf("args: %q", os.Args)
 
-	typeNames := cfg.TypeNames
-	tags := cfg.BuildTags
+	src, dir, err := generateSource(cfg)
+	if err != nil {
+		log.Fatalf("requestgen: %v", err)
+	}
+
+	if cfg.Stdout {
+		_, err = fmt.Fprint(os.Stdout, string(src))
+	} else {
+		// Write to file.
+		outputName := cfg.Output
+		if outputName == "" {
+			outputName = outputFileName(dir, cfg.TypeNames[0])
+		}
+		err = os.WriteFile(outputName, src, 0644) //nolint:gosec // generated source files should be world-readable
+	}
+
+	if err != nil {
+		log.Fatalf("writing output: %s", err)
+	}
+}
+
+// generateSource loads the package selected by cfg, generates the code of
+// every requested type and returns the formatted source, together with the
+// directory the output file goes to by default.
+func generateSource(cfg *Config) (src []byte, dir string, err error) {
 	args := cfg.Patterns
 
 	// We accept either one directory or a list of files. Which do we have?
-	var dir string
 	if len(args) == 1 && isDirectory(args[0]) {
 		dir = args[0]
 	} else {
-		if len(tags) != 0 {
-			log.Fatal("-tags option applies only to directories, not when files are specified")
+		if len(cfg.BuildTags) != 0 {
+			return nil, "", errors.New("-tags option applies only to directories, not when files are specified")
 		}
 		dir = filepath.Dir(args[0])
 	}
@@ -1172,70 +1192,35 @@ func main() {
 	g.rateLimiter.Rate = cfg.RateLimit
 	g.rateLimiter.Burst = cfg.RateBurst
 
-	pkgs, err := loadPackages(args, tags)
+	pkgs, err := loadPackages(args, cfg.BuildTags)
 	if err != nil {
-		log.Fatal(err)
+		return nil, "", err
 	}
 
 	if len(pkgs) != 1 {
-		log.Fatalf("error: %d packages found", len(pkgs))
+		return nil, "", fmt.Errorf("%d packages found, expected 1", len(pkgs))
 	}
 
 	g.currentPackage = pkgs[0]
 	g.addPackage(pkgs[0])
 
-	// parse response type
-	if cfg.ResponseTypeSel != "" {
-		if cfg.ResponseTypeSel == "interface{}" {
-			g.responseType = types.NewInterfaceType(nil, nil)
-		} else {
-			o, ts, err := parseTypeSelector(cfg.ResponseTypeSel, pkgs)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			if ts.IsSlice {
-				g.responseType = types.NewSlice(o.Type())
-			} else {
-				g.responseType = o.Type()
-			}
-			if g.currentPackage.PkgPath != o.Pkg().Path() {
-				g.importPackage(o.Pkg().Path())
-			}
-
-			log.Debugf("response type selector: %+v", ts)
-		}
+	g.responseType, err = g.resolveTypeSelector(cfg.ResponseTypeSel, pkgs)
+	if err != nil {
+		return nil, "", fmt.Errorf("-responseType: %w", err)
 	}
 
-	// parse response data type
-	if cfg.ResponseDataTypeSel != "" {
-		if cfg.ResponseDataTypeSel == "interface{}" {
-			g.responseDataType = types.NewInterfaceType(nil, nil)
-		} else {
-			o, ts, err := parseTypeSelector(cfg.ResponseDataTypeSel, pkgs)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			if ts.IsSlice {
-				g.responseDataType = types.NewSlice(o.Type())
-			} else {
-				g.responseDataType = o.Type()
-			}
-
-			if g.currentPackage.PkgPath != o.Pkg().Path() {
-				g.importPackage(o.Pkg().Path())
-			}
-		}
+	g.responseDataType, err = g.resolveTypeSelector(cfg.ResponseDataTypeSel, pkgs)
+	if err != nil {
+		return nil, "", fmt.Errorf("-responseDataType: %w", err)
 	}
 
 	g.collectPackageInfo()
 
 	var bodies []*bytes.Buffer
-	for _, typeName := range typeNames {
+	for _, typeName := range cfg.TypeNames {
 		body, err := g.generate(typeName)
 		if err != nil {
-			log.Fatalf("requestgen: %v", err)
+			return nil, "", err
 		}
 		bodies = append(bodies, body)
 	}
@@ -1247,22 +1232,36 @@ func main() {
 	}
 
 	// Format the output.
-	src := formatBuffer(out)
+	return formatBuffer(out), dir, nil
+}
 
-	if cfg.Stdout {
-		_, err = fmt.Fprint(os.Stdout, string(src))
-	} else {
-		// Write to file.
-		outputName := cfg.Output
-		if outputName == "" {
-			outputName = outputFileName(dir, typeNames[0])
-		}
-		err = ioutil.WriteFile(outputName, src, 0644)
+// resolveTypeSelector resolves a -responseType / -responseDataType selector
+// to a type and registers the import of its package. An empty selector
+// resolves to nil, and "interface{}" to the empty interface.
+func (g *Generator) resolveTypeSelector(sel string, pkgs []*packages.Package) (types.Type, error) {
+	switch sel {
+	case "":
+		return nil, nil
+	case "interface{}":
+		return types.NewInterfaceType(nil, nil), nil
 	}
 
+	o, ts, err := parseTypeSelector(sel, pkgs)
 	if err != nil {
-		log.Fatalf("writing output: %s", err)
+		return nil, err
 	}
+
+	log.Debugf("type selector %s: %+v", sel, ts)
+
+	if g.currentPackage.PkgPath != o.Pkg().Path() {
+		g.importPackage(o.Pkg().Path())
+	}
+
+	if ts.IsSlice {
+		return types.NewSlice(o.Type()), nil
+	}
+
+	return o.Type(), nil
 }
 
 func locateObject(ts *requestgen.TypeSelector, selectedPkgs []*packages.Package) (types.Object, error) {

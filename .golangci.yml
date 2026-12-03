@@ -1,6 +1,5 @@
 version: "2"
 run:
-  issues-exit-code: 0
   tests: true
 linters:
   default: none
@@ -21,6 +20,11 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # repeated literals in table-driven tests are clearer inline
+      - path: _test\.go
+        linters:
+          - goconst
     paths:
       - third_party$
       - builtin$

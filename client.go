@@ -125,5 +125,5 @@ type ErrResponse struct {
 }
 
 func (e *ErrResponse) Error() string {
-	return fmt.Sprintf("request failed with status code: %d, body: %q", e.Response.StatusCode, string(e.Body))
+	return fmt.Sprintf("request failed with status code: %d, body: %q", e.StatusCode, string(e.Body))
 }

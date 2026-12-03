@@ -4,9 +4,8 @@ import (
 	"go/types"
 	"strings"
 	"text/template"
-
-	// TODO: use this for better title/case conversion
-	// "golang.org/x/text/cases"
+	"unicode"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -14,7 +13,7 @@ import (
 func templateFuncs(qf types.Qualifier) template.FuncMap {
 	return template.FuncMap{
 		"typeReference": func(a string) string {
-			if a == "interface{}" {
+			if a == anyTypeName {
 				return a
 			}
 
@@ -24,7 +23,7 @@ func templateFuncs(qf types.Qualifier) template.FuncMap {
 			return strings.TrimSpace(a)
 		},
 		"title": func(a string) string {
-			return strings.Title(a)
+			return upperFirst(a)
 		},
 		"camelCase": func(a string) interface{} {
 			return strings.ToLower(string(a[0])) + string(a[1:])
@@ -57,4 +56,15 @@ func templateFuncs(qf types.Qualifier) template.FuncMap {
 			return types.TypeString(a, qf)
 		},
 	}
+}
+
+const anyTypeName = "interface{}"
+
+// upperFirst upper-cases the first rune, matching strings.Title for Go identifiers.
+func upperFirst(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[size:]
 }
