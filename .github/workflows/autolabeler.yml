@@ -1,0 +1,26 @@
+name: Auto Label
+
+# Labels pull requests from their title prefix (FEATURE:, FIX:, IMPROVE:,
+# REFACTOR:, CI:, ...) so Release Drafter can group them and resolve the next
+# version. Rules: the autolabeler section of .github/release-drafter.yml.
+#
+# pull_request_target lets this label pull requests from forks. It is safe here
+# because the job never checks out or runs code from the pull request: the
+# action reads the configuration from the base branch through the API.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  auto_label:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: release-drafter/release-drafter/autolabeler@v7
+        with:
+          config-name: release-drafter.yml

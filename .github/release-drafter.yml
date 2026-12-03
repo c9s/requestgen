@@ -1,0 +1,72 @@
+# Release Drafter configuration, used by .github/workflows/release-drafter.yml
+# and .github/workflows/autolabeler.yml.
+#
+# Pull requests are labeled from their title prefix (FEATURE:, FIX:, ...).
+# Every merge to main updates a draft release whose notes are grouped by label
+# and whose version is the next patch, or the next minor when a merged pull
+# request has the feature or minor label. Publishing the draft creates the tag.
+#
+# Major versions are never resolved automatically: a Go module v2 must change
+# its module path to github.com/c9s/requestgen/v2.
+
+name-template: 'v$RESOLVED_VERSION'
+tag-template: 'v$RESOLVED_VERSION'
+
+# Re-label a pull request when its title prefix changes.
+sync-labels: true
+
+autolabeler:
+  - labels: ['feature']
+    title:
+      - '/^(FEATURE|FEAT)\b/i'
+  - labels: ['fix']
+    title:
+      - '/^FIX\b/i'
+  - labels: ['improvement']
+    title:
+      - '/^IMPROVE\b/i'
+  - labels: ['refactor']
+    title:
+      - '/^REFACTOR\b/i'
+  - labels: ['maintenance']
+    title:
+      - '/^(CI|CHORE|DOCS?|GO)\b/i'
+
+categories:
+  - title: 'Features'
+    semver-increment: minor
+    when:
+      label: 'feature'
+  - title: 'Bug Fixes'
+    when:
+      label: 'fix'
+  - title: 'Improvements'
+    when:
+      label: 'improvement'
+  - title: 'Refactoring'
+    when:
+      label: 'refactor'
+  - title: 'Maintenance'
+    when:
+      label: 'maintenance'
+  - title: 'Other Changes'
+  - type: 'pre-exclude'
+    when:
+      label: 'skip-changelog'
+  # Add the minor label to a pull request that changes behavior without
+  # adding a feature.
+  - type: 'version-resolver'
+    semver-increment: 'minor'
+    when:
+      label: 'minor'
+  - type: 'version-resolver'
+    semver-increment: 'patch'
+
+change-template: '- $TITLE (#$NUMBER) $AUTHORS'
+# Escape characters that GitHub would render as mentions, code or HTML.
+change-title-escapes: '\<*_&'
+
+template: |
+  ## Changes
+
+  $CHANGES

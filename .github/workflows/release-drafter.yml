@@ -1,0 +1,30 @@
+name: Release Drafter
+
+# Keeps the draft of the next release up to date. Configuration:
+# .github/release-drafter.yml. To release, review the draft on the Releases
+# page and publish it; publishing creates the tag and triggers release.yml.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-drafter
+  cancel-in-progress: false
+
+jobs:
+  update_release_draft:
+    runs-on: ubuntu-latest
+    permissions:
+      # create and update the draft release
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: release-drafter/release-drafter@v7
+        with:
+          config-name: release-drafter.yml
