@@ -18,6 +18,9 @@ var errUsage = errors.New("usage error")
 type Config struct {
 	Debug bool
 
+	// Version means print the version and exit; no other flag is required.
+	Version bool
+
 	// BuildTags are the build tags applied when loading packages.
 	BuildTags []string
 
@@ -66,6 +69,7 @@ func newFlagSet(cfg *Config) (fs *flag.FlagSet, typeNames, buildTags, rateLimite
 	fs = flag.NewFlagSet("requestgen", flag.ContinueOnError)
 
 	fs.BoolVar(&cfg.Debug, "debug", false, "debug mode")
+	fs.BoolVar(&cfg.Version, "version", false, "print the requestgen version and exit")
 	buildTags = fs.String("tags", "", "comma-separated list of build tags to apply")
 
 	typeNames = fs.String("type", "", "comma-separated list of type names; must be set")
@@ -101,6 +105,10 @@ func parseConfig(args []string, stderr io.Writer) (*Config, error) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: %v", errUsage, err)
+	}
+
+	if cfg.Version {
+		return cfg, nil
 	}
 
 	if *typeNames == "" {

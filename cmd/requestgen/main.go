@@ -1136,6 +1136,11 @@ func main() {
 		log.Fatal(err)
 	}
 
+	if cfg.Version {
+		fmt.Printf("requestgen %s\n", buildVersion())
+		return
+	}
+
 	if cfg.Debug {
 		log.SetLevel(log.DebugLevel)
 	}

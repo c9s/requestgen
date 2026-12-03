@@ -1,0 +1,67 @@
+name: Release
+
+# Runs after a release is published (usually the draft kept by
+# release-drafter.yml). It tests the tagged commit, asks the Go module proxy to
+# fetch the new version so pkg.go.dev and go install see it right away, and
+# checks that go install reports the release version.
+#
+# A release published with the workflow GITHUB_TOKEN does not trigger this
+# workflow; publish from the Releases page or with a personal token.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify, e.g. v1.8.0'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  MODULE: github.com/c9s/requestgen
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Test the tagged commit
+        run: go test ./...
+
+      - name: Publish the version to the Go module proxy
+        env:
+          GOPROXY: https://proxy.golang.org
+        run: go list -m "$MODULE@$TAG"
+
+      - name: Check the version reported by go install
+        working-directory: ${{ runner.temp }}
+        env:
+          GOBIN: ${{ runner.temp }}/bin
+          GOPROXY: https://proxy.golang.org
+        run: |
+          go install "$MODULE/cmd/requestgen@$TAG"
+          # releases before the -version flag (v1.7.0 and older) cannot be checked
+          # capture first: piping into grep -q can fail with SIGPIPE under pipefail
+          usage="$("$GOBIN/requestgen" -h 2>&1 || true)"
+          if [[ "$usage" != *"-version"* ]]; then
+            echo "::notice::requestgen $TAG has no -version flag; skipping the check"
+            exit 0
+          fi
+          got="$("$GOBIN/requestgen" -version)"
+          echo "$got"
+          if [ "$got" != "requestgen $TAG" ]; then
+            echo "::error::expected 'requestgen $TAG', got '$got'"
+            exit 1
+          fi
