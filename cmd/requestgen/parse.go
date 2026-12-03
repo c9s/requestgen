@@ -61,7 +61,7 @@ func fieldNames(name string) (setterName, adderName, defaultKey string) {
 		setterName = "Set" + name
 		defaultKey = strings.Join(ss, "")
 	} else {
-		ss[0] = strings.Title(ss[0]) //nolint:staticcheck // ASCII identifiers only
+		ss[0] = upperFirst(ss[0])
 		setterName = strings.Join(ss, "")
 		defaultKey = name
 	}

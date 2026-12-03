@@ -1,6 +1,5 @@
 package api
 
-
 import (
 	"bytes"
 	"context"
@@ -139,4 +138,3 @@ func castPayload(payload interface{}) ([]byte, error) {
 
 	return nil, nil
 }
-
