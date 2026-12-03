@@ -43,10 +43,16 @@ jobs:
       with:
         go-version: ${{ matrix.go-version }}
 
+    # -short skips TestGolden: it loads packages for every case and is slow
+    # under -race -count 3 (about 150s of the run). It runs once below instead.
     - name: Test
       run: |
-        go test -count 3 -race -coverprofile coverage.txt -covermode atomic ./...
+        go test -short -count 3 -race -coverprofile coverage.txt -covermode atomic ./...
         sed -i -e '/_requestgen.go/d' coverage.txt
+
+    - name: Golden Test
+      run: |
+        go test -run TestGolden -coverpkg ./cmd/requestgen -coverprofile coverage_golden.txt -covermode atomic ./cmd/requestgen
 
     - name: Revive Check
       uses: morphy2k/revive-action@v2.7.7 # https://github.com/mgechev/revive/issues/956
@@ -57,5 +63,5 @@ jobs:
     - name: Upload Coverage Report
       uses: codecov/codecov-action@v5
       with:
-        files: ./coverage.txt,./coverage_dnum.txt
+        files: ./coverage.txt,./coverage_golden.txt
 

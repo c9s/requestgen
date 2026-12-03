@@ -13,7 +13,8 @@ go build ./...
 go test ./...                                   # all tests
 go test ./cmd/requestgen -run Test_rateLimiterRegex   # single test
 go test ./cmd/requestgen -run TestGolden -update      # rewrite golden files after an intended template change
-go test -count 3 -race ./...                    # what CI runs
+go test -short -count 3 -race ./...             # what CI runs (-short skips TestGolden)
+go test -run TestGolden ./cmd/requestgen          # CI runs the golden tests once, separately
 golangci-lint run                               # config in .golangci.yml (golangci-lint v2)
 
 # Regenerate the example request files (they are committed and must stay in sync with the generator)
