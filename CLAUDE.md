@@ -64,7 +64,7 @@ If you change the templates or the parsing in `cmd/requestgen`, run `go test ./.
 
 Releases are drafted by [Release Drafter](https://github.com/release-drafter/release-drafter). Configuration is in `.github/release-drafter.yml`.
 
-- `autolabeler.yml` labels each pull request from its title prefix. `FEATURE:` gets `feature` (a minor bump). `FIX:`, `IMPROVE:`, `REFACTOR:` and `CI:` get `fix`, `improvement`, `refactor` and `maintenance` (patch bumps). Add the `minor` label to a pull request that changes behavior without adding a feature, and `skip-changelog` to leave a pull request out of the notes.
+- `autolabeler.yml` labels each pull request from its title prefix. `FEATURE:` gets `feature` (a minor bump). `FIX:`, `IMPROVE:`, `REFACTOR:` and `CI:` get `fix`, `improvement`, `refactor` and `maintenance` (patch bumps). Pull requests from forks are skipped (their token is read-only) and need labels by hand. Add the `minor` label to a pull request that changes behavior without adding a feature, and `skip-changelog` to leave a pull request out of the notes.
 - `release-drafter.yml` updates the draft of the next release on every push to `main`.
 - To release, review the draft on the GitHub Releases page and publish it. Publishing creates the `vX.Y.Z` tag, so don't push tags by hand. Major versions are never resolved automatically, because a v2 needs the module path `github.com/c9s/requestgen/v2`.
 - `release.yml` runs when a release is published. It tests the tagged commit, fetches the version through proxy.golang.org, and checks that `go install github.com/c9s/requestgen/cmd/requestgen@<tag>` reports `requestgen <tag>` for `-version`. Releases published with the workflow `GITHUB_TOKEN` don't trigger it.
