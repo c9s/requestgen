@@ -43,6 +43,20 @@ jobs:
       with:
         go-version: ${{ matrix.go-version }}
 
+    # The example _requestgen.go files are committed and must match what the
+    # current generator writes. The examples run with -debug, so keep their log
+    # out of the CI output unless go generate fails.
+    - name: Check Generated Examples
+      run: |
+        go generate ./example/... 2> generate.log || { cat generate.log; exit 1; }
+        rm generate.log
+        if [ -n "$(git status --porcelain -- example)" ]; then
+          git status --short -- example
+          git diff -- example
+          echo "::error::The generated examples are out of date. Run 'go generate ./example/...' and commit the result."
+          exit 1
+        fi
+
     # -short skips TestGolden: it loads packages for every case and is slow
     # under -race -count 3 (about 150s of the run). It runs once below instead.
     - name: Test

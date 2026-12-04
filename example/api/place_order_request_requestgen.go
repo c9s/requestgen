@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -22,8 +23,10 @@ func (p *PlaceOrderRequest) Page(page int64) *PlaceOrderRequest {
 }
 
 /*
- * ClientOrderID sets clientOrderID A combination of case-sensitive alphanumerics, all numbers, or all letters of up to 32 characters.
- */
+  - ClientOrderID sets clientOrderID A combination of case-sensitive alphanumerics,
+
+all numbers, or all letters of up to 32 characters.
+*/
 func (p *PlaceOrderRequest) ClientOrderID(clientOrderID string) *PlaceOrderRequest {
 	p.clientOrderID = &clientOrderID
 	return p
@@ -38,8 +41,10 @@ func (p *PlaceOrderRequest) Symbol(symbol string) *PlaceOrderRequest {
 }
 
 /*
- * Tag sets A combination of case-sensitive alphanumerics, all numbers, or all letters of up to 8 characters.
- */
+  - Tag sets A combination of case-sensitive alphanumerics, all numbers,
+
+or all letters of up to 8 characters.
+*/
 func (p *PlaceOrderRequest) Tag(tag string) *PlaceOrderRequest {
 	p.tag = &tag
 	return p
@@ -372,9 +377,19 @@ func (p *PlaceOrderRequest) GetSlugParameters() (map[string]interface{}, error) 
 	return params, nil
 }
 
+var PlaceOrderRequestSlugReCache sync.Map
+
 func (p *PlaceOrderRequest) applySlugsToUrl(url string, slugs map[string]string) string {
 	for _k, _v := range slugs {
-		needleRE := regexp.MustCompile(":" + _k + "\\b")
+		var needleRE *regexp.Regexp
+
+		if cached, ok := PlaceOrderRequestSlugReCache.Load(_k); ok {
+			needleRE = cached.(*regexp.Regexp)
+		} else {
+			needleRE = regexp.MustCompile(":" + _k + "\\b")
+			PlaceOrderRequestSlugReCache.Store(_k, needleRE)
+		}
+
 		url = needleRE.ReplaceAllString(url, _v)
 	}
 
