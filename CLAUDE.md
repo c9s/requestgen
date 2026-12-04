@@ -17,13 +17,14 @@ go test -short -count 3 -race ./...             # what CI runs (-short skips Tes
 go test -run TestGolden ./cmd/requestgen          # CI runs the golden tests once, separately
 golangci-lint run                               # config in .golangci.yml (golangci-lint v2)
 
-# Regenerate the example request files (they are committed and must stay in sync with the generator)
+# Regenerate the example request files (they are committed; CI fails when they differ from the generator's output)
 go generate ./example/...
 
 # Run the generator by hand against a package
 go run ./cmd/requestgen -type PlaceOrderRequest -method GET -url "/api/v1/bullet" -debug ./example/api
 
-# Smoke test: regenerates example/api with several flag combinations and compiles/tests each
+# Smoke test: regenerates example/api with several flag combinations and compiles/tests each.
+# It overwrites committed example files; run go generate ./example/... afterwards.
 ./test.sh
 ```
 
