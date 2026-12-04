@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"sync"
 )
 
 var DynamicPathRequestLimiter = rate.NewLimiter(5, 5)
@@ -78,9 +79,19 @@ func (r *DynamicPathRequest) GetSlugParameters() (map[string]interface{}, error)
 	return params, nil
 }
 
+var DynamicPathRequestSlugReCache sync.Map
+
 func (r *DynamicPathRequest) applySlugsToUrl(url string, slugs map[string]string) string {
 	for _k, _v := range slugs {
-		needleRE := regexp.MustCompile(":" + _k + "\\b")
+		var needleRE *regexp.Regexp
+
+		if cached, ok := DynamicPathRequestSlugReCache.Load(_k); ok {
+			needleRE = cached.(*regexp.Regexp)
+		} else {
+			needleRE = regexp.MustCompile(":" + _k + "\\b")
+			DynamicPathRequestSlugReCache.Store(_k, needleRE)
+		}
+
 		url = needleRE.ReplaceAllString(url, _v)
 	}
 
