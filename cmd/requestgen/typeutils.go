@@ -6,8 +6,6 @@ import (
 	"go/types"
 	"strconv"
 	"strings"
-
-	"github.com/sirupsen/logrus"
 )
 
 // typeTupleString converts Tuple types to string
@@ -115,7 +113,7 @@ func debugUnderlying(k string, a types.Type) {
 	underlying := a.Underlying()
 	switch ua := underlying.(type) {
 	case *types.Basic:
-		logrus.Debugf("%s %+v underlying -> basic: %+v info: %+v kind: %+v", k, a, ua, ua.Info(), ua.Kind())
+		debugf("%s %+v underlying -> basic: %+v info: %+v kind: %+v", k, a, ua, ua.Info(), ua.Kind())
 		switch ua.Kind() {
 		case types.String:
 		case types.Int:
@@ -124,10 +122,10 @@ func debugUnderlying(k string, a types.Type) {
 		}
 
 	case *types.Struct:
-		logrus.Debugf("%s %+v underlying -> struct: %+v numFields: %d", k, a, ua, ua.NumFields())
+		debugf("%s %+v underlying -> struct: %+v numFields: %d", k, a, ua, ua.NumFields())
 
 	default:
-		logrus.Debugf("%s %+v underlying -> default: %+v", k, a, ua)
+		debugf("%s %+v underlying -> default: %+v", k, a, ua)
 
 	}
 }

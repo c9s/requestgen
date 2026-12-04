@@ -1,17 +1,30 @@
 package requestgen
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"strconv"
 	"strings"
 
-	"github.com/pkg/errors"
-	log "github.com/sirupsen/logrus"
 	"golang.org/x/tools/go/packages"
 )
+
+// debugEnabled reports whether the default log/slog logger handles debug
+// messages. requestgen -debug turns them on.
+func debugEnabled() bool {
+	return slog.Default().Enabled(context.Background(), slog.LevelDebug)
+}
+
+func debugf(format string, args ...any) {
+	if debugEnabled() {
+		slog.Debug(fmt.Sprintf(format, args...))
+	}
+}
 
 type TypeSelector struct {
 	Package string
@@ -28,14 +41,17 @@ func loadPackageFast(pattern string, tags []string) (*packages.Package, error) {
 			packages.NeedModule |
 			packages.NeedDeps,
 		Tests: false,
-		Logf:  log.Debugf,
+	}
+
+	if debugEnabled() {
+		cfg.Logf = debugf
 	}
 
 	if len(tags) > 0 {
 		cfg.BuildFlags = []string{fmt.Sprintf("-tags=%s", strings.Join(tags, " "))}
 	}
 
-	log.Debugf("loading package: %s", pattern)
+	debugf("loading package: %s", pattern)
 
 	pkgs, err := packages.Load(cfg, pattern)
 	if err != nil {
@@ -46,12 +62,12 @@ func loadPackageFast(pattern string, tags []string) (*packages.Package, error) {
 		return nil, nil
 	}
 
-	log.Debugf("loaded package: %s (pkgPath %s) -> %#v", pkgs[0].Name, pkgs[0].PkgPath, pkgs[0])
+	debugf("loaded package: %s (pkgPath %s) -> %#v", pkgs[0].Name, pkgs[0].PkgPath, pkgs[0])
 	return pkgs[0], nil
 }
 
 func sanitizeImport(ts *TypeSelector) (*TypeSelector, error) {
-	log.Debugf("sanitizing import: %#v", ts)
+	debugf("sanitizing import: %#v", ts)
 
 	pkg, err := loadPackageFast(ts.Package, nil)
 	if err != nil {
@@ -61,7 +77,7 @@ func sanitizeImport(ts *TypeSelector) (*TypeSelector, error) {
 	origPath := ts.Package
 	ts.Package = pkg.PkgPath
 
-	log.Debugf("sanitized import: %s => %s", origPath, ts.Package)
+	debugf("sanitized import: %s => %s", origPath, ts.Package)
 	return ts, nil
 }
 
@@ -85,7 +101,7 @@ func ParseTypeSelector(expr string) (*TypeSelector, error) {
 
 	e, err := parser.ParseExpr(expr)
 	if err != nil {
-		return nil, errors.Wrapf(err, "invalid expression: %s", expr)
+		return nil, fmt.Errorf("invalid expression: %s: %w", expr, err)
 	}
 
 	switch e := e.(type) {

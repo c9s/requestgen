@@ -6,8 +6,6 @@ import (
 	"text/template"
 	"unicode"
 	"unicode/utf8"
-
-	log "github.com/sirupsen/logrus"
 )
 
 func templateFuncs(qf types.Qualifier) template.FuncMap {
@@ -38,7 +36,7 @@ func templateFuncs(qf types.Qualifier) template.FuncMap {
 		"referenceByType": func(a types.Type) string {
 			switch ua := a.Underlying().(type) {
 			case *types.Slice, *types.Interface, *types.Map:
-				log.Debugf("type %v is %T, do not use reference", ua, ua)
+				debugf("type %v is %T, do not use reference", ua, ua)
 				return ""
 			}
 			return "&"
@@ -46,7 +44,7 @@ func templateFuncs(qf types.Qualifier) template.FuncMap {
 		"toPointer": func(a types.Type) types.Type {
 			switch ua := a.Underlying().(type) {
 			case *types.Slice, *types.Interface, *types.Map:
-				log.Debugf("type %v is %T, do not use pointer", ua, ua)
+				debugf("type %v is %T, do not use pointer", ua, ua)
 				return a
 			}
 

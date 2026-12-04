@@ -23,6 +23,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,7 +32,6 @@ import (
 	"text/template"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
 
 	"golang.org/x/tools/go/packages"
@@ -91,7 +91,7 @@ type Generator struct {
 }
 
 func (g *Generator) importPackage(pkg string) {
-	log.Debugf("add package import: %s", pkg)
+	debugf("add package import: %s", pkg)
 	g.importPackages[pkg] = struct{}{}
 }
 
@@ -155,7 +155,7 @@ func (g *Generator) checkClientInterface(field *ast.Field, spec *RequestSpec) {
 	}
 
 	if isClient, authenticated := clientFieldKind(typeValue.Type); isClient {
-		log.Debugf("found API client field %v -> %+v", field.Names[0], typeValue.Type.String())
+		debugf("found API client field %v -> %+v", field.Names[0], typeValue.Type.String())
 		spec.ClientField = &field.Names[0].Name
 		spec.Authenticated = authenticated
 	}
@@ -211,13 +211,13 @@ func (g *Generator) parseStructFields(file *ast.File, typeSpec *ast.TypeSpec, st
 		if err != nil {
 			return fmt.Errorf("%s: %w", typeSpec.Name.Name, err)
 		} else if f == nil {
-			log.Debugf("field %s has no param tag, skipping", name)
+			debugf("field %s has no param tag, skipping", name)
 			continue
 		}
 
 		f.File = file
 
-		log.Debugf("found field: %s type: %v", f.Name, f.Type)
+		debugf("found field: %s type: %v", f.Name, f.Type)
 		spec.addField(*f, imports)
 	}
 
@@ -242,7 +242,7 @@ func (g *Generator) stringTypesCollectorWalker(file *File) func(ast.Node) bool {
 		switch decl := node.(type) {
 		case *ast.TypeSpec:
 
-			log.Debugf("TypeSpec: name %s type: %+v\n", decl.Name.String(), decl.Type)
+			debugf("TypeSpec: name %s type: %+v\n", decl.Name.String(), decl.Type)
 
 			switch dt := decl.Type.(type) {
 
@@ -250,15 +250,15 @@ func (g *Generator) stringTypesCollectorWalker(file *File) func(ast.Node) bool {
 				switch dt.Name {
 				case "string", "int", "int8", "int16", "int32", "int64":
 					g.simpleTypes[decl.Name.String()] = dt.Name
-					log.Debugf("simple type %s = %s", decl.Name.String(), dt.Name)
+					debugf("simple type %s = %s", decl.Name.String(), dt.Name)
 				}
 			}
 
 		case *ast.ValueSpec:
-			log.Debugf("ValueSpec: parsing type %+v names: %+v values: %+v\n", decl.Type, decl.Names, decl.Values)
+			debugf("ValueSpec: parsing type %+v names: %+v values: %+v\n", decl.Type, decl.Names, decl.Values)
 			typeValue, ok := g.pkg.pkg.TypesInfo.Types[decl.Type]
 			if !ok {
-				log.Debugf("types info %v (%v) not found", decl.Names, decl.Type)
+				debugf("types info %v (%v) not found", decl.Names, decl.Type)
 				return false
 			}
 
@@ -271,7 +271,7 @@ func (g *Generator) stringTypesCollectorWalker(file *File) func(ast.Node) bool {
 			for _, n := range decl.Names {
 				g.simpleTypeValueNames[fullQualifiedTypeName] = append(g.simpleTypeValueNames[fullQualifiedTypeName], Literal(n.String()))
 			}
-			log.Debugf("simpleTypeValueNames %s = %+v typeValue = %+v", fullQualifiedTypeName, g.simpleTypeValueNames[fullQualifiedTypeName], typeValue)
+			debugf("simpleTypeValueNames %s = %+v typeValue = %+v", fullQualifiedTypeName, g.simpleTypeValueNames[fullQualifiedTypeName], typeValue)
 
 			if isTypeString(typeValue.Type) {
 				for _, v := range decl.Values {
@@ -279,19 +279,19 @@ func (g *Generator) stringTypesCollectorWalker(file *File) func(ast.Node) bool {
 						g.stringTypeValues[fullQualifiedTypeName] = append(g.stringTypeValues[fullQualifiedTypeName], basic.Value)
 					}
 				}
-				log.Debugf("ValueSpec: type %+v values: %s %+v", decl.Type, fullQualifiedTypeName, g.stringTypeValues[fullQualifiedTypeName])
+				debugf("ValueSpec: type %+v values: %s %+v", decl.Type, fullQualifiedTypeName, g.stringTypeValues[fullQualifiedTypeName])
 			} else if isTypeInt(typeValue.Type) {
 				for _, v := range decl.Values {
 					if basic, ok := v.(*ast.BasicLit); ok {
 						ii, err := strconv.ParseInt(basic.Value, 10, 64)
 						if err != nil {
-							log.WithError(err).Errorf("can not parse int %s", basic.Value)
+							errorf("can not parse int %s: %v", basic.Value, err)
 						} else {
 							g.intTypeValues[fullQualifiedTypeName] = append(g.intTypeValues[fullQualifiedTypeName], ii)
 						}
 					}
 				}
-				log.Debugf("ValueSpec: type %+v values: %s %+v", decl.Type, fullQualifiedTypeName, g.intTypeValues[fullQualifiedTypeName])
+				debugf("ValueSpec: type %+v values: %s %+v", decl.Type, fullQualifiedTypeName, g.intTypeValues[fullQualifiedTypeName])
 			}
 
 		case *ast.FuncDecl, *ast.FuncType:
@@ -360,7 +360,7 @@ type Profile struct {
 
 func (p *Profile) stop() {
 	du := time.Since(p.startTime)
-	log.Debugf("profile: %s: %s", p.task, du)
+	debugf("profile: %s: %s", p.task, du)
 }
 
 func newProfile(task string) *Profile {
@@ -427,7 +427,7 @@ func (g *Generator) generate(typeName string) (*bytes.Buffer, error) {
 
 	usedPkgNames := planImports(spec, g.cfg, extraImports)
 
-	log.Debugf("used package names: %+v", usedPkgNames)
+	debugf("used package names: %+v", usedPkgNames)
 
 	if len(usedPkgNames) > 0 {
 		importedPkgs, err := loadPackages(usedPkgNames, nil)
@@ -444,10 +444,8 @@ func (g *Generator) generate(typeName string) (*bytes.Buffer, error) {
 	// when we generate the code, we need to qualify the package names
 	qf := func(other *types.Package) string {
 		var pkgTypes = g.pkg.pkg.Types
-		var log = log.WithField("template-function", "qualifier")
-
 		if pkgTypes == other {
-			log.Debugf("qf: same package object (pointer), no import: %s == %s",
+			debugf("qf: same package object (pointer), no import: %s == %s",
 				other.Path(),
 				pkgTypes.Path(),
 			)
@@ -455,7 +453,7 @@ func (g *Generator) generate(typeName string) (*bytes.Buffer, error) {
 		}
 
 		if other.Path() == g.currentPackage.PkgPath {
-			log.Debugf("qf: same package path (string), no import: %s == %s",
+			debugf("qf: same package path (string), no import: %s == %s",
 				other.Path(),
 				pkgTypes.Path(),
 			)
@@ -464,21 +462,21 @@ func (g *Generator) generate(typeName string) (*bytes.Buffer, error) {
 
 		// solve imports
 		for _, ip := range pkgTypes.Imports() {
-			log.Debugf("qf: checking import %+v == other(%+v)", ip, other)
+			debugf("qf: checking import %+v == other(%+v)", ip, other)
 			// XXX: check Name() too?
 			if other.Path() == ip.Path() {
-				log.Debugf("qf: found foreign import: importing %s from %s as %s (%#v)",
+				debugf("qf: found foreign import: importing %s from %s as %s (%#v)",
 					other.Path(),
 					pkgTypes.Path(),
 					ip.Name(), ip)
 
-				log.Debugf("qf: adding used import %s as %s", ip, ip.Name())
+				debugf("qf: adding used import %s as %s", ip, ip.Name())
 				g.usedImports[ip.Name()] = ip
 				return ip.Name()
 			}
 		}
 
-		log.Warnf("importing %s from %s, import not found, using %s", other.Path(), pkgTypes.Path(), other.Name())
+		warnf("importing %s from %s, import not found, using %s", other.Path(), pkgTypes.Path(), other.Name())
 		return other.Name()
 	}
 
@@ -506,7 +504,7 @@ func (g *Generator) generate(typeName string) (*bytes.Buffer, error) {
 		return nil, err
 	}
 
-	log.Debugf("apiClientField: %v apiUrl: %v", spec.ClientField, g.cfg.ApiUrl)
+	debugf("apiClientField: %v apiUrl: %v", spec.ClientField, g.cfg.ApiUrl)
 	if spec.HasDoMethod(g.cfg) {
 		if err := g.generateDoMethod(&buf, spec, funcMap); err != nil {
 			return nil, err
@@ -1133,7 +1131,7 @@ func main() {
 	} else if errors.Is(err, errUsage) {
 		os.Exit(2)
 	} else if err != nil {
-		log.Fatal(err)
+		fatalf("%v", err)
 	}
 
 	if cfg.Version {
@@ -1142,14 +1140,14 @@ func main() {
 	}
 
 	if cfg.Debug {
-		log.SetLevel(log.DebugLevel)
+		slog.SetLogLoggerLevel(slog.LevelDebug)
 	}
 
-	log.Debugf("args: %q", os.Args)
+	debugf("args: %q", os.Args)
 
 	src, dir, err := generateSource(cfg)
 	if err != nil {
-		log.Fatalf("requestgen: %v", err)
+		fatalf("%v", err)
 	}
 
 	if cfg.Stdout {
@@ -1164,7 +1162,7 @@ func main() {
 	}
 
 	if err != nil {
-		log.Fatalf("writing output: %s", err)
+		fatalf("writing output: %v", err)
 	}
 }
 
@@ -1175,7 +1173,14 @@ func generateSource(cfg *Config) (src []byte, dir string, err error) {
 	args := cfg.Patterns
 
 	// We accept either one directory or a list of files. Which do we have?
-	if len(args) == 1 && isDirectory(args[0]) {
+	isDir := false
+	if len(args) == 1 {
+		if isDir, err = isDirectory(args[0]); err != nil {
+			return nil, "", err
+		}
+	}
+
+	if isDir {
 		dir = args[0]
 	} else {
 		if len(cfg.BuildTags) != 0 {
@@ -1256,7 +1261,7 @@ func (g *Generator) resolveTypeSelector(sel string, pkgs []*packages.Package) (t
 		return nil, err
 	}
 
-	log.Debugf("type selector %s: %+v", sel, ts)
+	debugf("type selector %s: %+v", sel, ts)
 
 	if g.currentPackage.PkgPath != o.Pkg().Path() {
 		g.importPackage(o.Pkg().Path())
@@ -1270,7 +1275,7 @@ func (g *Generator) resolveTypeSelector(sel string, pkgs []*packages.Package) (t
 }
 
 func locateObject(ts *requestgen.TypeSelector, selectedPkgs []*packages.Package) (types.Object, error) {
-	log.Debugf("locating object: %#v", ts)
+	debugf("locating object: %#v", ts)
 
 	var packages []*packages.Package
 	if len(selectedPkgs) > 0 && (ts.Package == "." || ts.Package == selectedPkgs[0].PkgPath) {
@@ -1287,40 +1292,40 @@ func locateObject(ts *requestgen.TypeSelector, selectedPkgs []*packages.Package)
 		return nil, fmt.Errorf("failed to load pacakges via the given type selector %+v", ts)
 	}
 
-	log.Debugf("loaded %d packages", len(packages))
+	debugf("loaded %d packages", len(packages))
 
 	for _, pkg := range packages {
-		log.Debugf("package %s (%s): %d defs", pkg.Name, pkg.PkgPath, len(pkg.TypesInfo.Defs))
+		debugf("package %s (%s): %d defs", pkg.Name, pkg.PkgPath, len(pkg.TypesInfo.Defs))
 
 		for ident, obj := range pkg.TypesInfo.Defs {
 			if ident.Name != ts.Member {
 				continue
 			}
 
-			log.Debugf("ident %s matches type selector member %s", ident.Name, ts.Member)
+			debugf("ident %s matches type selector member %s", ident.Name, ts.Member)
 
-			log.Debugf("comparing package path %v == %v", obj.Pkg().Path(), ts.Package)
+			debugf("comparing package path %v == %v", obj.Pkg().Path(), ts.Package)
 			if obj.Pkg().Path() == ts.Package {
-				log.Debugf("package path matched")
+				debugf("package path matched")
 
 				switch t := obj.Type().(type) {
 
 				case *types.Named:
-					log.Debugf("found named type: %+v", t)
-					log.Debugf("found response type def: %+v -> %+v type:%+v import:%s", ident.Name, obj, obj.Type(), obj.Pkg().Path())
+					debugf("found named type: %+v", t)
+					debugf("found response type def: %+v -> %+v type:%+v import:%s", ident.Name, obj, obj.Type(), obj.Pkg().Path())
 					return obj, nil
 
 				case *types.Alias:
-					log.Debugf("found alias type: %+v", t)
+					debugf("found alias type: %+v", t)
 					return obj, nil
 
 				case *types.Struct:
-					log.Infof("found struct type: %+v", t)
-					log.Debugf("found response type def: %+v -> %+v type:%+v import:%s", ident.Name, obj, obj.Type(), obj.Pkg().Path())
+					debugf("found struct type: %+v", t)
+					debugf("found response type def: %+v -> %+v type:%+v import:%s", ident.Name, obj, obj.Type(), obj.Pkg().Path())
 					return obj, nil
 
 				default:
-					log.Warnf("object type %T of %v is unexpected", t, t)
+					warnf("object type %T of %v is unexpected", t, t)
 					continue
 					// return nil, fmt.Errorf("can not parse type selector %v, unexpected type: %T %+v", ts, t, t)
 				}
@@ -1333,14 +1338,14 @@ func locateObject(ts *requestgen.TypeSelector, selectedPkgs []*packages.Package)
 }
 
 func parseTypeSelector(sel string, selectedPkgs []*packages.Package) (types.Object, *requestgen.TypeSelector, error) {
-	log.Debugf("parsing type selector: %s", sel)
+	debugf("parsing type selector: %s", sel)
 
 	ts, err := requestgen.ParseTypeSelector(sel)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	log.Debugf("parsed type selector: %#v", ts)
+	debugf("parsed type selector: %#v", ts)
 
 	if ts.Package == "." {
 		ts.Package = selectedPkgs[0].PkgPath
@@ -1370,14 +1375,14 @@ func loadPackages(patterns []string, tags []string) ([]*packages.Package, error)
 		Tests: false,
 	}
 
-	if log.IsLevelEnabled(log.DebugLevel) {
-		cfg.Logf = log.Debugf
+	if debugEnabled() {
+		cfg.Logf = debugf
 	}
 	if len(tags) > 0 {
 		cfg.BuildFlags = []string{fmt.Sprintf("-tags=%s", strings.Join(tags, " "))}
 	}
 
-	log.Debugf("loading packages: %+v", patterns)
+	debugf("loading packages: %+v", patterns)
 
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
@@ -1385,7 +1390,7 @@ func loadPackages(patterns []string, tags []string) ([]*packages.Package, error)
 	}
 
 	if len(pkgs) > 0 {
-		log.Debugf("loaded package: %s (pkgPath %s) -> %#v", pkgs[0].Name, pkgs[0].PkgPath, pkgs[0])
+		debugf("loaded package: %s (pkgPath %s) -> %#v", pkgs[0].Name, pkgs[0].PkgPath, pkgs[0])
 	}
 
 	return pkgs, nil

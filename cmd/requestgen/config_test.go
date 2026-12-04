@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"flag"
 	"testing"
 	"time"
@@ -67,18 +66,18 @@ func Test_parseConfig(t *testing.T) {
 	t.Run("missing type", func(t *testing.T) {
 		stderr := &bytes.Buffer{}
 		_, err := parseConfig([]string{"-url", "/x"}, stderr)
-		assert.True(t, errors.Is(err, errUsage), "got %v", err)
+		assert.ErrorIs(t, err, errUsage)
 		assert.Contains(t, stderr.String(), "-type")
 	})
 
 	t.Run("help", func(t *testing.T) {
 		_, err := parseConfig([]string{"-h"}, &bytes.Buffer{})
-		assert.True(t, errors.Is(err, flag.ErrHelp), "got %v", err)
+		assert.ErrorIs(t, err, flag.ErrHelp)
 	})
 
 	t.Run("unknown flag", func(t *testing.T) {
 		_, err := parseConfig([]string{"-type", "A", "-nope"}, &bytes.Buffer{})
-		assert.True(t, errors.Is(err, errUsage), "got %v", err)
+		assert.ErrorIs(t, err, errUsage)
 	})
 
 	t.Run("rate limiters are exclusive", func(t *testing.T) {
@@ -89,6 +88,6 @@ func Test_parseConfig(t *testing.T) {
 	t.Run("invalid rate limiter", func(t *testing.T) {
 		_, err := parseConfig([]string{"-type", "A", "-rateLimiter", "fast"}, &bytes.Buffer{})
 		assert.Error(t, err)
-		assert.False(t, errors.Is(err, errUsage))
+		assert.NotErrorIs(t, err, errUsage)
 	})
 }
