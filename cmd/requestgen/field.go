@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/fatih/structtag"
-	"github.com/sirupsen/logrus"
 )
 
 type Field struct {
@@ -75,7 +74,7 @@ func parseDefaultTag(tags *structtag.Tags, fieldName string, argKind types.Basic
 	var defaultValue interface{}
 	var defaultValueStr = defaultTag.Value()
 
-	logrus.Debugf("%s found default value: %v", fieldName, defaultValueStr)
+	debugf("%s found default value: %v", fieldName, defaultValueStr)
 
 	switch argKind {
 	case types.Int, types.Int64, types.Int32:
@@ -102,7 +101,7 @@ func parseValidValuesTag(tags *structtag.Tags, fieldName string, argKind types.B
 	var validValues interface{}
 	validValueList := strings.Split(validValuesTag.Value(), ",")
 
-	logrus.Debugf("%s found valid values: %v", fieldName, validValueList)
+	debugf("%s found valid values: %v", fieldName, validValueList)
 
 	switch argKind {
 	case types.Int, types.Int64, types.Int32, types.Uint, types.Uint32, types.Uint64:
